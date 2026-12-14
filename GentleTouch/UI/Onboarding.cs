@@ -5,9 +5,9 @@ using Dalamud.Interface;
 using Dalamud.Interface.Utility;
 using GentleTouch.Interop;
 using GentleTouch.Triggers;
-using ImGuiNET;
-using Lumina.Excel.GeneratedSheets;
-using FFXIVAction = Lumina.Excel.GeneratedSheets.Action;
+using Dalamud.Bindings.ImGui;
+using Lumina.Excel.Sheets;
+using FFXIVAction = Lumina.Excel.Sheets.Action;
 
 namespace GentleTouch.UI;
 
@@ -177,7 +177,7 @@ internal static partial class Config
                     config.CooldownTriggers.Add(
                         new CooldownTrigger(
                             job.RowId,
-                            action.Name,
+                            action.Name.ExtractText(),
                             action.RowId,
                             action.CooldownGroup,
                             lastTrigger?.Priority + 1 ?? 0,

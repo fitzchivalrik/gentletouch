@@ -6,6 +6,7 @@ namespace GentleTouch.Interop.DualShock4;
 internal struct InputReport
 {
     internal const byte Size = 0x40;
+    internal const byte IdUsb = 0x01;
 
     [FieldOffset(0x00)] internal byte Id;
 

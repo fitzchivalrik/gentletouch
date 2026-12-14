@@ -2,7 +2,7 @@
 using Dalamud.Interface.Utility;
 using Dalamud.Interface.Utility.Raii;
 using GentleTouch.Interop.DualSense;
-using ImGuiNET;
+using Dalamud.Bindings.ImGui;
 
 namespace GentleTouch.UI;
 

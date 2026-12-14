@@ -1,21 +1,14 @@
-﻿namespace GentleTouch.Interop;
+﻿using FFXIVClientStructs.FFXIV.Client.System.Input;
+using GentleTouch.Interop.DualSense;
+
+namespace GentleTouch.Interop;
 
 public static class Delegates
 {
-    // ReSharper disable once InconsistentNaming
-    internal delegate void FFXIVSetState(nint maybeControllerStruct, int rightMotorSpeedPercent, int leftMotorSpeedPercent);
+    // The native PadDevice update slot reads the frame delta from XMM1 in the 7.58 client.
+    internal unsafe delegate void UpdatePadDevice(PadDevice* padDevice, float deltaTime);
 
-#if DEBUG
-    private delegate int XInputWrapperSetState(int dwUserIndex, ref XInputVibration pVibration);
-#endif
+    internal unsafe delegate int WriteFileHidDOutputReport(int hidDevice, OutputReportUSB* outputReport, ushort reportLength);
 
-    internal delegate int ControllerPoll(nint gamepadInput);
-
-    internal delegate byte WriteFileHidDOutputReport(int hidDevice, nuint outputReport, ushort reportLength);
-
-    internal delegate nuint DeviceChangeDelegate(nuint inputDeviceManager);
-
-    internal unsafe delegate nuint ParseRawInputReport(nuint unk1, byte* rawReport, nuint reportLength, byte unk4, nuint parseStructure);
-
-    internal delegate byte DrawWeapon(nuint uiStateWeaponStateUnsheathed, bool isDrawn);
+    internal unsafe delegate void ParseRawInputReport(byte* device, byte* rawReport, int reportLength, byte reportOffset, nint parsedReport);
 }
