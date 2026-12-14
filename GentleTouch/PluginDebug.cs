@@ -1,15 +1,13 @@
 ﻿using System;
 using System.Numerics;
-using System.Runtime.InteropServices;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Enums;
-using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.IoC;
 using Dalamud.Plugin.Services;
 using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.System.Input;
 using GentleTouch.Triggers;
-using ImGuiNET;
-using Lumina.Excel.GeneratedSheets;
+using Dalamud.Bindings.ImGui;
 
 #if DEBUG
 namespace GentleTouch
@@ -18,24 +16,19 @@ namespace GentleTouch
     {
         
         [PluginService]
-        private static IGameGui _gameGui { get; set; }
-        private void DrawDebugUi()
+        private static IGameGui _gameGui { get; set; } = null!;
+        private unsafe void DrawDebugUi()
         {
             //ImGui.PushStyleColor(ImGuiCol.WindowBg, 0xFF000000);
             ImGui.SetNextWindowBgAlpha(1);
             if(!ImGui.Begin($"{PluginName} Debug")) { ImGui.End(); return;}
 
 
-            ImGui.Text($"{_controllerStruct.ToString("X12")}:{nameof(_controllerStruct)}");
-            ImGui.Text($"{nameof(ControllerPollDetour)} return Array (hex): ");
-            foreach (var i in _lastReturnedFromPoll)
+            var devices = InputDeviceManager.Instance();
+            if (devices != null && devices->PadDevice != null)
             {
-                ImGui.SameLine();
-                ImGui.Text($"{i:X}");
+                ImGui.Text($"Pad buttons: {devices->PadDevice->GamepadInputData.Buttons}");
             }
-
-            ImGui.Text(
-                $"{Marshal.ReadInt32(_controllerStruct, 0x88):X}:int (hex) at {nameof(_controllerStruct)}+0x88");
 
             ImGui.Separator();
             ImGui.PushItemWidth(100);
@@ -43,20 +36,14 @@ namespace GentleTouch
             ImGui.SameLine();
             ImGui.InputInt("LeftMotorSpeed", ref _leftMotorSpeed);
             ImGui.InputInt("Cooldown Group", ref _cooldownGroup);
-            ImGui.SameLine();
-            ImGui.InputInt("Controller Index", ref _dwControllerIndex);
-            if (ImGui.Button("FFXIV SetState")) DefaultControllerSetState((ushort)_leftMotorSpeed, (ushort)_rightMotorSpeed);
+            if (ImGui.Button("Test Vibration"))
+            {
+                SetControllerState(Math.Clamp(_leftMotorSpeed, 0, 100), Math.Clamp(_rightMotorSpeed, 0, 100));
+            }
 
-            ImGui.SameLine();
-            if (ImGui.Button("XInput Wrapper SetSate"))
-                DefaultControllerSetState((ushort)_leftMotorSpeed, (ushort)_rightMotorSpeed);
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(1, 0, 0, 1));
             ImGui.SameLine();
-            if (ImGui.Button("Stop Vibration"))
-            {
-                DefaultControllerSetState(0, 0);
-                DefaultControllerSetState(0, 0);
-            }
+            if (ImGui.Button("Stop Vibration")) SetControllerState(0, 0);
 
             ImGui.PopStyleColor();
             ImGui.PopItemWidth();
@@ -97,22 +84,18 @@ namespace GentleTouch
                 ImGui.Separator();
             }
 
-            unsafe
+            var actionManager = ActionManager.Instance();
+            if (actionManager != null && actionManager->GetRecastGroupDetail(_cooldownGroup - 1) is var cooldown && cooldown != null)
             {
-                var cooldown = ActionManager.Instance()->GetRecastGroupDetail(
-                    _cooldownGroup - 1);
                 ImGui.Text($"Cooldown Elapsed: {cooldown->Elapsed}");
                 ImGui.Text($"Cooldown Total: {cooldown->Total}");
                 ImGui.Text($"IsCooldown: {cooldown->IsActive}");
-                ImGui.Text($"ActionID: {cooldown->ActionID}");
+                ImGui.Text($"ActionID: {cooldown->ActionId}");
             }
 
             ImGui.Separator();
-            
-            if (_objects[0] is not PlayerCharacter localPlayer)
-            {
-                return;
-            }
+
+            if (_objects.LocalPlayer is not { } localPlayer) return;
             ImGui.Text($"CurrentEnumerator: {_currentEnumerator}");
             
             for(var i = 0; i < _objects.Length; i ++)
@@ -120,31 +103,23 @@ namespace GentleTouch
                 var gameObject = _objects[i];
                 if  (gameObject is null) continue;
                 if (gameObject.ObjectKind != ObjectKind.EventObj) continue;
-                //if (!_aetherCurrentNameWhitelist.Contains(actor.Name)) continue;
-                // IF set (!=0), its invisible
-                var visible = Marshal.ReadByte(gameObject.Address, 0x105);
                 var direction = localPlayer.Position.Z - gameObject.Position.Z > 3
                     ? "DOWN"
                     : "UP";
-                var actualDistance = gameObject.YalmDistanceX != 0
-                    ? gameObject.YalmDistanceX
-                    : Math.Sqrt(Math.Pow(localPlayer.Position.X - gameObject.Position.X, 2)
-                                + Math.Pow(localPlayer.Position.Y - gameObject.Position.Y, 2)
-                                + Math.Pow(localPlayer.Position.Z - gameObject.Position.Z, 2));
+                var actualDistance = Vector3.Distance(localPlayer.Position, gameObject.Position);
 
                 var gameObjectName = gameObject.Name.TextValue;
-                ImGui.Text($"{gameObject.ObjectId}:{gameObjectName}" +
+                ImGui.Text($"{gameObject.GameObjectId}:{gameObjectName}" +
                            $" ({gameObject.Position.X},{gameObject.Position.Y},{gameObject.Position.Z})" +
                            $" ({gameObject.Rotation})" +
-                           $" ({gameObject.YalmDistanceX},{gameObject.YalmDistanceZ})" +
                            $" {direction}" +
-                           $" RenderMode {visible:X}" +
+                           $" Targetable {gameObject.IsTargetable}" +
                            $" Dis {actualDistance}");
 
                 if(!_config.SenseAetherCurrents) continue;
                 if (!_gameGui.WorldToScreen(gameObject.Position, out var screenCoords)) continue;
                 
-                if (actualDistance > _config.MaxAetherCurrentSenseDistanceSquared)
+                if (actualDistance * actualDistance > _config.MaxAetherCurrentSenseDistanceSquared)
                     continue;
                 ImGui.PushID(i);
                 ImGui.SetNextWindowPos(new Vector2(screenCoords.X, screenCoords.Y));
@@ -157,7 +132,7 @@ namespace GentleTouch
                     ImGuiWindowFlags.NoMouseInputs |
                     ImGuiWindowFlags.NoFocusOnAppearing | ImGuiWindowFlags.NoNav)) {
                     ImGui.Text(
-                        $"{gameObject.Address.ToInt64():X}-{gameObject.ObjectId:X}[{i}] - {gameObject.ObjectKind} - {gameObjectName} - {actualDistance} RenderMode {visible:X}");
+                        $"{gameObject.Address.ToInt64():X}-{gameObject.GameObjectId:X}[{i}] - {gameObject.ObjectKind} - {gameObjectName} - {actualDistance} Targetable {gameObject.IsTargetable}");
                     ImGui.End();
                 }
                 ImGui.PopID();

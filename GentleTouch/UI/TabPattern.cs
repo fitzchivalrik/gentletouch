@@ -4,7 +4,7 @@ using System.Numerics;
 using System.Text;
 using Dalamud.Interface;
 using GentleTouch.Triggers;
-using ImGuiNET;
+using Dalamud.Bindings.ImGui;
 using Newtonsoft.Json;
 
 namespace GentleTouch.UI;

@@ -1,9 +1,9 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
-using Dalamud.Game;
+using System.Threading;
+using System.Threading.Tasks;
 using Dalamud.Game.ClientState.Conditions;
-using Dalamud.Game.ClientState.GamePad;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.Command;
@@ -14,17 +14,17 @@ using Dalamud.Utility.Signatures;
 using Device.Net;
 using FFXIVClientStructs.FFXIV.Client.Game;
 using FFXIVClientStructs.FFXIV.Client.Game.UI;
+using FFXIVClientStructs.FFXIV.Client.System.Input;
 using FFXIVClientStructs.FFXIV.Client.UI.Agent;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
 using FFXIVClientStructs.FFXIV.Client.UI.Shell;
-using FFXIVClientStructs.Interop;
 using GentleTouch.Interop;
 using GentleTouch.Interop.DualSense;
 using GentleTouch.Triggers;
 using GentleTouch.UI;
 using Hid.Net.Windows;
-using Lumina.Excel.GeneratedSheets;
-using FFXIVAction = Lumina.Excel.GeneratedSheets.Action;
+using Lumina.Excel.Sheets;
+using FFXIVAction = Lumina.Excel.Sheets.Action;
 
 namespace GentleTouch;
 
@@ -34,9 +34,6 @@ public partial class GentleTouch : IDalamudPlugin
     public const  string     PluginName = "GentleTouch";
     private const string     Command    = "/gentle";
     public static IPluginLog PluginLog { get; private set; } = null!;
-
-    // Search for `HidD_GetPreparsedData`, look for the function, which needs `Capabilities.OutputReportXY`
-    private const string WriteFileHidDeviceReportSignature = "E8 ?? ?? ?? ?? 8B 4B 1C 8B F8"; // 7.0
 
     //NOTE (Chiv) RowId of ClassJob sheet
     private static readonly HashSet<uint> JobsWhitelist = new()
@@ -52,65 +49,21 @@ public partial class GentleTouch : IDalamudPlugin
 
     #region Hooks & Delegates
 
-    [Signature(WriteFileHidDeviceReportSignature)]
-    private readonly Delegates.WriteFileHidDOutputReport _writeFileHidDOutputReport = null!;
+    // The USB rumble caller provides the HID handle, report buffer and output length.
+    [Signature("E8 ?? ?? ?? ?? 8B 4B 1C 8B F8", Fallibility = Fallibility.Fallible)]
+    private readonly Delegates.WriteFileHidDOutputReport? _writeFileHidDOutputReport = null;
+    private readonly Hook<Delegates.UpdatePadDevice>? _updatePadDeviceHook;
 
+    // Call sites in the HID read worker, after its Sony product checks.
+    [Signature("E8 ?? ?? ?? ?? 0F B7 57 22 0F B7 4F 20 E8 ?? ?? ?? ?? 84 C0 74 61 45 84 F6",
+        DetourName = nameof(ParseDualSenseRawInputReportDetour), Fallibility = Fallibility.Fallible)]
+    private readonly Hook<Delegates.ParseRawInputReport>? _dualSenseReportHook = null;
 
-    // Search for 'SetState' and go up the chain
-    [Signature("40 55 53 56 48 8B EC 48 83 EC 70 33 F6")]
-    private readonly Delegates.FFXIVSetState _ffxivSetState = null!;
-
-// #if DEBUG
-//     [Signature("E8 ?? ?? ?? ?? 48 81 C4 ?? ?? ?? ?? 5E 5B 5D C3 49 8B 9A")]
-//     private readonly XInputWrapperSetState _xInputWrapperSetState = null!;
-// #endif
-
-    // Alternative
-    // 40 56 57 41 56 48 81 EC ?? ?? ?? ?? 44 0F 29 84 24 ?? ?? ?? ??
-    // [Signature("40 ?? 57 41 ?? 48 81 EC ?? ?? ?? ?? 44 0F ?? ?? ?? ?? ?? ?? ?? 48 8B"
-    //   , DetourName = nameof(DualsenseControllerPollDetour))]
-    private readonly Hook<Delegates.ControllerPoll> _controllerPoll;
-
-    [Signature(WriteFileHidDeviceReportSignature, DetourName = nameof(WriteFileHidDOutputReportDetour))]
-    private readonly Hook<Delegates.WriteFileHidDOutputReport> _writeFileHidDOutputReportHook = null!;
-
-    [Signature("48 83 EC 38 0F B6 81", DetourName = nameof(DeviceChangeDetour))]
-    private readonly Hook<Delegates.DeviceChangeDelegate> _deviceChangeHook = null!;
-
-    private Hook<Delegates.ParseRawInputReport>? _parseRawInputReportHook;
-
-    [Signature("E8 ?? ?? ?? ?? EB 19 40 84 ED")]
-    private static Delegates.DrawWeapon _drawWeapon = null!;
-
-#if DEBUG
-    //TODO
-    [Signature("E8 ?? ?? ?? ?? EB 19 40 84 ED", DetourName = nameof(DrawWeaponDetour))]
-    private readonly Hook<Delegates.DrawWeapon> _drawWeaponHook = null!;
-
-    // TODO figure out how to correctly read it
-    [Signature("48 8D 0D ?? ?? ?? ?? 80 E2", ScanType = ScanType.StaticAddress)]
-    private nuint Unsheated;
-
-    [Signature("48 8D 0D ?? ?? ?? ?? 80 E2", Offset = 3, ScanType = ScanType.StaticAddress)]
-    private nuint UnsheatedOffSet3;
-
-    [Signature("48 8D 0D ?? ?? ?? ?? 80 E2", Offset = 4, ScanType = ScanType.StaticAddress)]
-    private nuint UnsheatedOffSet4;
-
-    [Signature("48 8D 0D ?? ?? ?? ?? 80 E2", ScanType = ScanType.Text)]
-    private nuint UnsheatedText;
-
-    [Signature("48 8D 0D ?? ?? ?? ?? 80 E2", Offset = 3, ScanType = ScanType.Text)]
-    private nuint UnsheatedOffSet3Text;
-
-    [Signature("48 8D 0D ?? ?? ?? ?? 80 E2", Offset = 4, ScanType = ScanType.Text)]
-    private nuint UnsheatedOffSet4Text;
-#endif
+    [Signature("E8 ?? ?? ?? ?? EB ?? 45 84 F6 74 ?? 48 8B 4C 24 ?? 80 39 01",
+        DetourName = nameof(ParseDualShock4RawInputReportDetour), Fallibility = Fallibility.Fallible)]
+    private readonly Hook<Delegates.ParseRawInputReport>? _dualShock4ReportHook = null;
 
     #endregion
-
-    private readonly nint _parseRawDualShock4InputReportAddress;
-    private readonly nint _parseRawDualSenseInputReportAddress;
 
     private readonly        IDalamudPluginInterface              _pluginInterface;
     private readonly        IClientState                        _clientState;
@@ -118,7 +71,6 @@ public partial class GentleTouch : IDalamudPlugin
     private readonly        IFramework                          _framework;
     private readonly        ICommandManager                     _commands;
     private readonly        ICondition                          _condition;
-    private readonly        IGameInteropProvider                _gameInteropProvider;
     private readonly        IReadOnlyCollection<ClassJob>       _jobs;
     private readonly        IReadOnlyCollection<FFXIVAction>    _allActions;
     private readonly        PriorityQueue<CooldownTrigger, int> _queue = new();
@@ -130,18 +82,23 @@ public partial class GentleTouch : IDalamudPlugin
     private IEnumerator<VibrationPattern.Step?>? _currentEnumerator;
     private VibrationTrigger?                    _highestPriorityTrigger;
 
-    // Init in method called from constructor
-    private Action<int, int> _setControllerState = null!;
-
-    private nint _controllerStruct;
     private bool _shouldDrawConfigUi;
     private bool _isDisposed;
     private bool _noGamepadAttached;
     private bool _isDualSense;
-    private int  _hidDevice = 1;
+    private bool _isDualShock4;
+    private readonly IDeviceFactory _gamepadFactory = new FilterDeviceDefinition(usagePage: 0x01, label: "Gamepads")
+        .CreateWindowsHidDeviceFactory();
+    private Task<IEnumerable<ConnectedDeviceDefinition>>? _gamepadScan;
+    private long _nextGamepadScan;
+    private int _dualSenseHandle = -1;
+    private int? _configuredDualSenseHandle;
+    private long _lastDualSenseReport;
+    private long _lastDualShock4Report;
     private byte _dualSenseOutputReportFlag0;
-
     private byte _dualSenseOutputReportFlag2;
+    private volatile int _dualSenseExtraButtons;
+    private volatile int _dualShock4ExtraButtons;
 
     // TODO: This is such a bandaid and needs proper state handling, if expanded
     private bool _createPressedLastReport;
@@ -150,21 +107,17 @@ public partial class GentleTouch : IDalamudPlugin
     // TODO: At the end of time, maybe this behemoth will be refactored into separate classes
     private SimulatedTriggerState _l2SimulatedTriggerState = SimulatedTriggerState.None;
     private SimulatedTriggerState _r2SimulatedTriggerState = SimulatedTriggerState.None;
-    private TriggerState          _l2TriggerState          = TriggerState.None;
-    private TriggerState          _r2TriggerState          = TriggerState.None;
+    private volatile TriggerState _l2TriggerState = TriggerState.None;
+    private volatile TriggerState _r2TriggerState = TriggerState.None;
 
 #if DEBUG
         private int _rightMotorSpeed = 100;
         private int _leftMotorSpeed;
-        private int _dwControllerIndex = 1;
         private int _cooldownGroup = CooldownTrigger.GCDCooldownGroup;
-        private readonly int[] _lastReturnedFromPoll = new int[100];
-        private int _currentIndex;
 #endif
 
-    public GentleTouch(
+    public unsafe GentleTouch(
         IDalamudPluginInterface pi
-      , ISigScanner            sigScanner
       , IClientState           clientState
       , IDataManager           data
       , IObjectTable           objects
@@ -184,57 +137,43 @@ public partial class GentleTouch : IDalamudPlugin
         _framework           = framework;
         _condition           = condition;
         _config              = config;
-        _gameInteropProvider = gameInteropProvider;
-        // NOTE (Chiv) Resolve pattern GUIDs to pattern
-        // TODO (Chiv) Better in custom Serializer?
+        var actionSheet = data.GetExcelSheet<FFXIVAction>();
         foreach (var trigger in _config.CooldownTriggers)
         {
             trigger.Pattern = _config.Patterns.FirstOrDefault(p => p.Guid == trigger.PatternGuid) ??
                               new VibrationPattern();
+            trigger.ActionCooldownGroup = actionSheet.TryGetRow(trigger.ActionId, out var action) && action.IsPlayerAction
+                ? action.CooldownGroup : 0;
         }
-
-        _clientState.Login  += OnLogin;
-        _clientState.Logout += OnLogout;
 
         #region Hooks, Functions and Addresses
 
         gameInteropProvider.InitializeFromAttributes(this);
-
-        // TODO: Find all of them for 7.0
-        var controllerPollAddress
-            = sigScanner.ScanText("40 ?? 57 41 ?? 48 81 EC ?? ?? ?? ?? 44 0F ?? ?? ?? ?? ?? ?? ?? 48 8B");
-        _parseRawDualSenseInputReportAddress  = sigScanner.ScanText("E8 ?? ?? ?? ?? 8B 4B 08 48 8D 55 A0");
-        _parseRawDualShock4InputReportAddress = sigScanner.ScanText("E8 ?? ?? ?? ?? EB 2C 0F B7 53 22");
-
-        CheckForGamepads();
-        _controllerPoll = gameInteropProvider.HookFromAddress<Delegates.ControllerPoll>(
-            controllerPollAddress,
-            _isDualSense ? DualsenseControllerPollDetour : ControllerPollDetour);
-        _controllerPoll.Enable();
-        _writeFileHidDOutputReportHook.Enable();
-        _deviceChangeHook.Enable();
+        var padVtable = PadDevice.StaticVirtualTablePointer;
+        if (padVtable != null && padVtable->Update != null && _dualSenseReportHook != null)
+        {
+            _updatePadDeviceHook = gameInteropProvider.HookFromAddress<Delegates.UpdatePadDevice>(
+                (nint)padVtable->Update, UpdatePadDeviceDetour);
+        }
 
         #endregion
 
         #region Excel Data
 
-        //SAFETY: If this returns null, something bigger broke
-        _jobs = data.Excel.GetSheet<ClassJob>()!
+        _jobs = data.GetExcelSheet<ClassJob>()
                     .Where(j => JobsWhitelist.Contains(j.RowId))
                     .ToArray();
-        var actions = data.Excel.GetSheet<FFXIVAction>()!
-                          .Where(a => a.IsPlayerAction && a.CooldownGroup != CooldownTrigger.GCDCooldownGroup &&
-                                      !a.IsPvP);
-        var gcdActions = data.Excel.GetSheet<FFXIVAction>()!
+        var actions = actionSheet.Where(a => a.IsPlayerAction && !a.IsPvP && a.CooldownGroup != 0 &&
+                                             a.CooldownGroup != CooldownTrigger.GCDCooldownGroup);
+        var gcdActions = actionSheet
                              .Where(a =>
                                   a is { IsPlayerAction: true, IsPvP: false, CooldownGroup: CooldownTrigger.GCDCooldownGroup, IsRoleAction: false }
-                                  && JobCategoryWhitelist.Contains(a.ClassJobCategory.Row))
+                                  && JobCategoryWhitelist.Contains(a.ClassJobCategory.RowId))
                              .GroupBy(
-                                  a => a.ClassJobCategory.Row,
+                                  a => a.ClassJobCategory.RowId,
                                   (_, group) => group.First()
                               );
-        var allActions = actions.Concat(gcdActions);
-        _allActions = allActions as FFXIVAction[] ?? allActions.ToArray();
+        _allActions = actions.Concat(gcdActions).ToArray();
 
         #endregion
 
@@ -248,77 +187,77 @@ public partial class GentleTouch : IDalamudPlugin
                 UpdateDualSenseState();
             } else
             {
-                OnOpenConfigUi();
+                _shouldDrawConfigUi = !_shouldDrawConfigUi;
             }
         })
         {
             HelpMessage = "Open GentleTouch configuration menu.", ShowInHelp = true
         });
 
-        UpdateDualSenseState();
+        _updatePadDeviceHook?.Enable();
+        _dualSenseReportHook?.Enable();
+        _dualShock4ReportHook?.Enable();
+        _pluginInterface.UiBuilder.OpenMainUi += OnOpenConfigUi;
+        _pluginInterface.UiBuilder.OpenConfigUi += OnOpenConfigUi;
+        _framework.Update += CheckForGamepads;
+        _clientState.Login += OnLogin;
+        _clientState.Logout += OnClientLogout;
 
-        // NOTE (Chiv) LocalPlayer != null => logged in, but plugin is just loading => do login logic
-        if (_clientState.LocalPlayer is not null)
+        if (_clientState.IsLoggedIn)
         {
             OnLogin();
         }
     }
 
-    private void CheckForGamepads()
+    private void CheckForGamepads(IFramework framework)
     {
-        //                                                                   Sony         DualSense
-        var connectedDeviceDefinitionsTask = new FilterDeviceDefinition(0x54C, 0xCE6, label: "DualSense")
-                                            .CreateWindowsHidDeviceFactory()
-                                            .GetConnectedDeviceDefinitionsAsync();
-        // Blocking here should be okay, because the enumeration of devices should be done in a heartbeat,
-        // but it needs to be asynchronous because of the nature of the underlying Windows API.
-        connectedDeviceDefinitionsTask.Wait();
-        var connectedDeviceDefinitions = connectedDeviceDefinitionsTask.Result;
-        // We only support one single, via USB connected DualSense
-        if (connectedDeviceDefinitions?.ToArray() is [{ ReadBufferSize: InputReport.SizeUsb }])
+        if (_gamepadScan is { IsCompleted: true })
         {
-            PluginLog.Debug("DualSense connected via USB.");
-            _isDualSense = true;
-        } else
-        {
-            // No DualSense, lets check for gamepad like devices in general
-            const ushort gamePadUsageId = 0x05;
-            connectedDeviceDefinitionsTask = new FilterDeviceDefinition(usagePage: 0x01, label: "Gamepads")
-                                            .CreateWindowsHidDeviceFactory()
-                                            .GetConnectedDeviceDefinitionsAsync();
-
-            connectedDeviceDefinitionsTask.Wait();
-            connectedDeviceDefinitions = connectedDeviceDefinitionsTask.Result;
-            _noGamepadAttached         = connectedDeviceDefinitions != null && connectedDeviceDefinitions.All(x => x.Usage != gamePadUsageId);
+            if (_gamepadScan.IsCompletedSuccessfully)
+            {
+                var gamepads = _gamepadScan.Result.Where(device => device.Usage == 0x05).ToArray();
+                _noGamepadAttached = gamepads.Length == 0;
+                _isDualSense = HasSingleUsbPad(gamepads, 0xCE6, 0xDF2);
+                _isDualShock4 = HasSingleUsbPad(gamepads, 0x5C4, 0x9CC);
+            }
+            else if (_gamepadScan.Exception is { } error)
+            {
+                PluginLog.Warning(error, "Could not enumerate connected gamepads.");
+            }
+            _gamepadScan = null;
         }
 
-        PluginLog.Debug($"Is DualSense? {_isDualSense}");
-        PluginLog.Debug($"No GamePad Attached? {_noGamepadAttached}");
-        _setControllerState = _isDualSense ? DualSenseSetState : DefaultControllerSetState;
-
-        _parseRawInputReportHook?.Disable();
-        _parseRawInputReportHook?.Dispose();
-        _parseRawInputReportHook = null;
-        unsafe
+        var now = Environment.TickCount64;
+        if (_gamepadScan == null && now >= _nextGamepadScan)
         {
-            _parseRawInputReportHook =
-                _gameInteropProvider
-                   .HookFromAddress<Delegates.ParseRawInputReport>(
-                        _isDualSense ? _parseRawDualSenseInputReportAddress : _parseRawDualShock4InputReportAddress,
-                        _isDualSense ? ParseDualSenseRawInputReportDetour : ParseDualShock4RawInputReportDetour
-                    );
+            _gamepadScan = Task.Run(() => _gamepadFactory.GetConnectedDeviceDefinitionsAsync());
+            _nextGamepadScan = now + 2_000;
         }
 
-        _parseRawInputReportHook.Enable();
+        var dualSenseHandle = GetDualSenseHandle();
+        if (dualSenseHandle != _configuredDualSenseHandle) UpdateDualSenseState();
+
+        if (!_clientState.IsLoggedIn) return;
+        var buttons = dualSenseHandle.HasValue ? _dualSenseExtraButtons
+            : _isDualShock4 && now - Volatile.Read(ref _lastDualShock4Report) <= 1_000 ? _dualShock4ExtraButtons : 0;
+        PsExtraButtons((buttons & 1) != 0, (buttons & 2) != 0);
     }
+
+    private static bool HasSingleUsbPad(IEnumerable<ConnectedDeviceDefinition> gamepads, uint product, uint otherProduct)
+        => gamepads.Where(device => device.VendorId == 0x54C &&
+            (device.ProductId == product || device.ProductId == otherProduct)).ToArray() is [{ ReadBufferSize: InputReport.SizeUsb }];
+
+    private void OnClientLogout(int type, int code) => OnLogout();
 
     private void OnLogout()
     {
-        _pluginInterface.UiBuilder.OpenConfigUi -= OnOpenConfigUi;
         _pluginInterface.UiBuilder.Draw         -= DrawUi;
         _framework.Update                       -= FrameworkOutOfCombatUpdate;
         _framework.Update                       -= FrameworkInCombatUpdate;
-        if (!_noGamepadAttached) _setControllerState(0, 0);
+        _framework.Update                       -= FrameworkInCombatPauseUpdate;
+        if (!_noGamepadAttached) SetControllerState(0, 0);
+        _createPressedLastReport = false;
+        _psHomePressedLastReport = false;
         _currentEnumerator?.Dispose();
         _currentEnumerator      = null;
         _highestPriorityTrigger = null;
@@ -327,7 +266,6 @@ public partial class GentleTouch : IDalamudPlugin
 
     private void OnLogin()
     {
-        _pluginInterface.UiBuilder.OpenConfigUi += OnOpenConfigUi;
         _pluginInterface.UiBuilder.Draw         += DrawUi;
         _framework.Update                       += FrameworkOutOfCombatUpdate;
         UpdateDualSenseState();
@@ -340,7 +278,8 @@ public partial class GentleTouch : IDalamudPlugin
             || _condition[ConditionFlag.WatchingCutscene]
             || _condition[ConditionFlag.WatchingCutscene78]
             || _condition[ConditionFlag.OccupiedInCutSceneEvent]
-            || _noGamepadAttached)
+            || _noGamepadAttached
+            || _objects.LocalPlayer is not { } localPlayer)
         {
             ResetQueueAndTriggers();
             _framework.Update += FrameworkOutOfCombatUpdate;
@@ -348,13 +287,11 @@ public partial class GentleTouch : IDalamudPlugin
             return;
         }
 
-        // We are in combat, it will not be Null
-        var localPlayer = (_objects[0] as IPlayerCharacter)!;
         var weaponSheathed = _config.NoVibrationWithSheathedWeapon &&
-                             !localPlayer!.IsStatus(StatusFlags.WeaponOut);
+                             !localPlayer.IsStatus(StatusFlags.WeaponOut);
         if (weaponSheathed)
         {
-            _setControllerState(0, 0);
+            SetControllerState(0, 0);
             _framework.Update += FrameworkInCombatPauseUpdate;
             _framework.Update -= FrameworkInCombatUpdate;
             return;
@@ -364,13 +301,13 @@ public partial class GentleTouch : IDalamudPlugin
                       localPlayer.IsStatus(StatusFlags.IsCasting);
         if (casting)
         {
-            _setControllerState(0, 0);
+            SetControllerState(0, 0);
             _framework.Update += FrameworkInCombatPauseUpdate;
             _framework.Update -= FrameworkInCombatUpdate;
             return;
         }
 
-        EnqueueCooldownTriggers();
+        EnqueueCooldownTriggers(localPlayer);
         UpdateHighestPriorityTrigger();
         CheckAndVibrate();
     }
@@ -382,15 +319,15 @@ public partial class GentleTouch : IDalamudPlugin
             || _condition[ConditionFlag.WatchingCutscene]
             || _condition[ConditionFlag.WatchingCutscene78]
             || _condition[ConditionFlag.OccupiedInCutSceneEvent]
-            || _noGamepadAttached)
+            || _noGamepadAttached
+            || _objects.LocalPlayer is not { } localPlayer)
         {
             ResetQueueAndTriggers();
             _framework.Update += FrameworkOutOfCombatUpdate;
             _framework.Update -= FrameworkInCombatPauseUpdate;
+            return;
         }
 
-        // We are in combat, it will not be Null
-        var localPlayer = (_objects[0] as IPlayerCharacter)!;
         var weaponSheathed = _config.NoVibrationWithSheathedWeapon &&
                              !localPlayer.IsStatus(StatusFlags.WeaponOut);
         if (weaponSheathed)
@@ -420,7 +357,7 @@ public partial class GentleTouch : IDalamudPlugin
             ct.ShouldBeTriggered = false;
         }
 
-        _setControllerState(0, 0);
+        SetControllerState(0, 0);
     }
 
     private void CheckAndVibrate()
@@ -431,11 +368,11 @@ public partial class GentleTouch : IDalamudPlugin
             var s = _currentEnumerator.Current;
             if (s is not null)
             {
-                _setControllerState(s.LeftMotorPercentage, s.RightMotorPercentage);
+                SetControllerState(s.LeftMotorPercentage, s.RightMotorPercentage);
             }
         } else
         {
-            _setControllerState(0, 0);
+            SetControllerState(0, 0);
             _currentEnumerator.Dispose();
             _currentEnumerator      = null;
             _highestPriorityTrigger = null;
@@ -450,27 +387,23 @@ public partial class GentleTouch : IDalamudPlugin
         _currentEnumerator?.Dispose();
         _highestPriorityTrigger = _queue.Dequeue();
         _currentEnumerator      = _highestPriorityTrigger.GetEnumerator();
-        _setControllerState(0, 0);
+        SetControllerState(0, 0);
     }
 
-    private void EnqueueCooldownTriggers()
+    private unsafe void EnqueueCooldownTriggers(IPlayerCharacter localPlayer)
     {
-        // NOTE: This only happens in combat, so the player must exist
-        var localPlayer  = (_objects[0] as IPlayerCharacter)!;
-        var currentJobId = localPlayer.ClassJob.Id;
+        var currentJobId = localPlayer.ClassJob.RowId;
+        var actionManager = ActionManager.Instance();
+        if (actionManager == null) return;
 
         foreach (var t in _config.CooldownTriggers)
         {
-            if (t.JobId != currentJobId) continue;
-            var elapsed = 0.0f;
-            var total   = 0.0f;
-            unsafe
-            {
-                var c = ActionManager.Instance()->GetRecastGroupDetail(
-                    t.ActionCooldownGroup - 1);
-                total   = c->Total / ActionManager.GetMaxCharges(t.ActionId, localPlayer.Level);
-                elapsed = c->Elapsed;
-            }
+            if (t.JobId != currentJobId || t.ActionCooldownGroup <= 0) continue;
+            var recast = actionManager->GetRecastGroupDetail(t.ActionCooldownGroup - 1);
+            var charges = ActionManager.GetMaxCharges(t.ActionId, localPlayer.Level);
+            if (recast == null || charges == 0) continue;
+            var total = recast->Total / charges;
+            var elapsed = recast->Elapsed;
             // Check for all triggers _in_ cooldown state and set ShouldBeTriggered to true
             // -> We want them to be triggered when leaving the cooldown state!
 
@@ -486,7 +419,7 @@ public partial class GentleTouch : IDalamudPlugin
                     _currentEnumerator!.Dispose();
                     _currentEnumerator      = null;
                     _highestPriorityTrigger = null;
-                    _setControllerState(0, 0);
+                    SetControllerState(0, 0);
                 }
 
                 t.ShouldBeTriggered = true;
@@ -522,7 +455,7 @@ public partial class GentleTouch : IDalamudPlugin
                     break;
                 case false when _currentEnumerator is not null && _currentEnumerator == _aetherCurrentTrigger.GetEnumerator():
                     _currentEnumerator = null;
-                    _setControllerState(0, 0);
+                    SetControllerState(0, 0);
                     break;
             }
 
@@ -531,7 +464,7 @@ public partial class GentleTouch : IDalamudPlugin
             return;
         }
 
-        if (_objects[0] is not IPlayerCharacter localPlayer)
+        if (_objects.LocalPlayer is not { } localPlayer)
         {
             return;
         }
@@ -543,51 +476,46 @@ public partial class GentleTouch : IDalamudPlugin
                       localPlayer.IsStatus(StatusFlags.IsCasting);
         if (casting) return;
         _currentEnumerator = null;
-        _setControllerState(0, 0);
+        SetControllerState(0, 0);
         _framework.Update += FrameworkInCombatUpdate;
         _framework.Update -= FrameworkOutOfCombatUpdate;
     }
 
-    private void DualSenseSetState(int leftMotorPercentage, int rightMotorPercentage)
+    private int? GetDualSenseHandle()
     {
-        // Invariant: Dualsense connection already checked
-        unsafe
-        {
-            var isReset = rightMotorPercentage == 0 && leftMotorPercentage == 0;
-            var report  = stackalloc OutputReportUSB[1];
-            report->Id = OutputReportUSB.IdUsb;
-            // TODO: Monitor, if this is correct, or maybe the haptic select must always be on?
-            report->reportCommon.Flag0      = isReset ? (byte)0x00 : _dualSenseOutputReportFlag0;
-            report->reportCommon.Flag1      = 0x00;
-            report->reportCommon.MotorRight = (byte)(0xFF * (rightMotorPercentage / 100f));
-            report->reportCommon.MotorLeft  = (byte)(0xFF * (leftMotorPercentage / 100f));
-            report->reportCommon.Flag2      = isReset ? (byte)0x00 : _dualSenseOutputReportFlag2;
-            _writeFileHidDOutputReport(_hidDevice, (nuint)report, OutputReportUSB.Size);
-        }
+        if (!_isDualSense || Environment.TickCount64 - Volatile.Read(ref _lastDualSenseReport) > 1_000) return null;
+        var handle = Volatile.Read(ref _dualSenseHandle);
+        return handle >= 0 ? handle : null;
     }
 
-    private void DefaultControllerSetState(int leftMotorPercentage, int rightMotorPercentage)
+    private unsafe void SetControllerState(int leftMotorPercentage, int rightMotorPercentage)
     {
-#if DEBUG
-            PluginLog.Verbose(
-                $"Setting controller state to L: {leftMotorPercentage}, R: {rightMotorPercentage}, direct? {direct}, Index: {dwControllerIndex}");
-
-            if (direct)
-            {
-                var t = new XInputVibration((ushort) (leftMotorPercentage / 100.0 * ushort.MaxValue),
-                    (ushort) (rightMotorPercentage / 100.0 * ushort.MaxValue));
-                _xInputWrapperSetState(dwControllerIndex, ref t);
-            }
-            else
-#endif
+        if (GetDualSenseHandle() is { } handle && _writeFileHidDOutputReport != null)
         {
-            _ffxivSetState(_controllerStruct, rightMotorPercentage, leftMotorPercentage);
+            var isReset = leftMotorPercentage == 0 && rightMotorPercentage == 0;
+            var report = new OutputReportUSB { Id = OutputReportUSB.IdUsb };
+            report.reportCommon.Flag0 = isReset ? (byte)0 : _dualSenseOutputReportFlag0;
+            report.reportCommon.Flag2 = isReset ? (byte)0 : _dualSenseOutputReportFlag2;
+            report.reportCommon.MotorRight = (byte)(0xFF * (rightMotorPercentage / 100f));
+            report.reportCommon.MotorLeft = (byte)(0xFF * (leftMotorPercentage / 100f));
+            if (_writeFileHidDOutputReport(handle, &report, OutputReportUSB.Size) == 0) return;
+        }
+        DefaultControllerSetState(leftMotorPercentage, rightMotorPercentage);
+    }
+
+    private static unsafe void DefaultControllerSetState(int leftMotorPercentage, int rightMotorPercentage)
+    {
+        var devices = InputDeviceManager.Instance();
+        if (devices != null && devices->PadDevice != null)
+        {
+            devices->PadDevice->SetVibration(rightMotorPercentage, leftMotorPercentage);
         }
     }
 
     private void UpdateDualSenseState()
     {
-        if (!_isDualSense) return;
+        _configuredDualSenseHandle = GetDualSenseHandle();
+        if (_configuredDualSenseHandle is not { } handle || _writeFileHidDOutputReport == null) return;
         if (_config.LegacyDualSenseVibrations)
         {
             _dualSenseOutputReportFlag0 = (byte)(OutputReportFlag0.HapticsSelect | OutputReportFlag0.CompatibleVibration);
@@ -601,7 +529,7 @@ public partial class GentleTouch : IDalamudPlugin
         unsafe
         {
             var report = stackalloc OutputReportUSB[1];
-            report->Id                 = OutputReportUSB.IdUsb;
+            *report = new OutputReportUSB { Id = OutputReportUSB.IdUsb };
             report->reportCommon.Flag0 = (byte)(OutputReportFlag0.AdapterTriggerR2Select | OutputReportFlag0.AdapterTriggerL2Select);
             if (_config.TurnLightBarOn)
             {
@@ -615,9 +543,9 @@ public partial class GentleTouch : IDalamudPlugin
             {
 #if DEBUG
                 PluginLog.Debug($"TriggerL2 Position {(byte)(_config.TriggerL2StartPosition / 100f * byte.MaxValue)}," +
-                                $" TriggerL2 Force {(byte)(_config.TriggerL2StartForce / 100f * byte.MaxValue)}");
+                                $" TriggerL2 Force {(byte)(_config.TriggerL2ForceOrEndPosition / 100f * byte.MaxValue)}");
                 PluginLog.Debug($"TriggerR2 Position {(byte)(_config.TriggerR2StartPosition / 100f * byte.MaxValue)}," +
-                                $" TriggerR2 Force {(byte)(_config.TriggerR2StartForce / 100f * byte.MaxValue)}");
+                                $" TriggerR2 Force {(byte)(_config.TriggerR2ForceOrEndPosition / 100f * byte.MaxValue)}");
 #endif
                 report->reportCommon.TriggerL2[0] = (byte)_config.DualSenseAdaptiveTriggerType;
                 report->reportCommon.TriggerR2[0] = (byte)_config.DualSenseAdaptiveTriggerType;
@@ -645,16 +573,16 @@ public partial class GentleTouch : IDalamudPlugin
                 report->reportCommon.TriggerR2[0] = (byte)AdaptiveTriggerEffectType.Default;
             }
 
-            _writeFileHidDOutputReport(_hidDevice, (nuint)report, OutputReportUSB.Size);
+            _writeFileHidDOutputReport(handle, report, OutputReportUSB.Size);
         }
     }
 
     private unsafe void UpdateTriggerState(
-        GamepadInput*                 input
+        GamepadInputData*                 input
       , SimulatedTriggerState         state
       , Action<SimulatedTriggerState> updateState
       , TriggerState                  triggerState
-      , ushort                        buttonMask
+      , GamepadButtonsFlags           buttonMask
     )
     {
         switch (state)
@@ -685,11 +613,11 @@ public partial class GentleTouch : IDalamudPlugin
                 break;
             case SimulatedTriggerState.DoubleTapFirstTab:
                 // PluginLog.Log("DoubleTabFirstTab");
-                input->ButtonsRaw = (ushort)(input->ButtonsRaw | buttonMask);
+                input->Buttons |= buttonMask;
                 break;
             case SimulatedTriggerState.DoubleTapNone:
                 // PluginLog.Log("DoubleTabNone");
-                input->ButtonsRaw = (ushort)(input->ButtonsRaw & ~buttonMask);
+                input->Buttons &= ~buttonMask;
                 break;
             case SimulatedTriggerState.DoubleTabHold when triggerState is TriggerState.Full or TriggerState.Light:
                 // PluginLog.Log("DoubleTabHold (Full/Light)");
@@ -723,168 +651,126 @@ public partial class GentleTouch : IDalamudPlugin
 
     #region Detour
 
-    private nuint DeviceChangeDetour(nuint inputDeviceManager)
+    private unsafe void UpdatePadDeviceDetour(PadDevice* padDevice, float deltaTime)
     {
-        CheckForGamepads();
-        return _deviceChangeHook.Original(inputDeviceManager);
+        _updatePadDeviceHook!.Original(padDevice, deltaTime);
+        if (!_config.DualSenseTriggerCrossHotBarActivation || !GetDualSenseHandle().HasValue) return;
+
+        var input = &padDevice->GamepadInputData;
+        UpdateTriggerState(input,
+            _l2SimulatedTriggerState,
+            state => _l2SimulatedTriggerState = state,
+            _l2TriggerState,
+            GamepadButtonsFlags.L2);
+        UpdateTriggerState(input,
+            _r2SimulatedTriggerState,
+            state => _r2SimulatedTriggerState = state,
+            _r2TriggerState,
+            GamepadButtonsFlags.R2);
     }
 
-    private int ControllerPollDetour(nint gamepadInput)
+    private unsafe void ParseDualSenseRawInputReportDetour(byte* device, byte* rawReport, int reportLength, byte reportOffset, nint parsedReport)
     {
-        _controllerStruct = gamepadInput;
-        _controllerPoll.Disable();
+        _dualSenseReportHook!.Original(device, rawReport, reportLength, reportOffset, parsedReport);
+        if (reportOffset != 0 || reportLength != InputReport.SizeUsb || rawReport[0] != InputReport.IdUsb) return;
 
-        return _controllerPoll.Original(gamepadInput);
+        var report = (InputReport*)rawReport;
+        _dualSenseExtraButtons = ExtraButtons((report->Buttons1 & (byte)Buttons1.Create) != 0, report->Buttons2);
+        _l2TriggerState = ReadTriggerState(report->Buttons1, Buttons1.L2, report->L2);
+        _r2TriggerState = ReadTriggerState(report->Buttons1, Buttons1.R2, report->R2);
+
+        // The HID worker passes this handle from the device record to the game's report dispatcher.
+        Volatile.Write(ref _dualSenseHandle, *(int*)(device + 0x08));
+        Volatile.Write(ref _lastDualSenseReport, Environment.TickCount64);
     }
 
-    private int DualsenseControllerPollDetour(nint gamepadInput)
-    {
-        var result = _controllerPoll.Original(gamepadInput);
-        if (!_config.DualSenseTriggerCrossHotBarActivation) return result;
-        unsafe
+    private static TriggerState ReadTriggerState(byte buttons, Buttons1 trigger, byte force)
+        => ((buttons & (byte)trigger) != 0, force) switch
         {
-            var input = (GamepadInput*)gamepadInput;
-            UpdateTriggerState(input,
-                _l2SimulatedTriggerState,
-                state => _l2SimulatedTriggerState = state,
-                _l2TriggerState,
-                (ushort)GamepadButtons.L2);
-            UpdateTriggerState(input,
-                _r2SimulatedTriggerState,
-                state => _r2SimulatedTriggerState = state,
-                _r2TriggerState,
-                (ushort)GamepadButtons.R2);
+            (true, > 192)          => TriggerState.Full
+          , (true, < 192 and > 42) => TriggerState.Light
+          , _                      => TriggerState.None
+        };
+
+    private unsafe void ParseDualShock4RawInputReportDetour(byte* device, byte* rawReport, int reportLength, byte reportOffset, nint parsedReport)
+    {
+        _dualShock4ReportHook!.Original(device, rawReport, reportLength, reportOffset, parsedReport);
+        if (reportOffset != 0 || reportLength != Interop.DualShock4.InputReport.Size ||
+            rawReport[0] != Interop.DualShock4.InputReport.IdUsb) return;
+
+        var report = (Interop.DualShock4.InputReport*)rawReport;
+        _dualShock4ExtraButtons = ExtraButtons((report->Buttons2 & (byte)Buttons2.Touchpad) != 0, report->Buttons2);
+        Volatile.Write(ref _lastDualShock4Report, Environment.TickCount64);
+    }
+
+    private static int ExtraButtons(bool macroPressed, byte buttons2)
+        => (macroPressed ? 1 : 0) | ((buttons2 & (byte)Buttons2.PsHome) != 0 ? 2 : 0);
+
+    private unsafe void PsExtraButtons(bool createPressed, bool psHomePressed)
+    {
+        if (!createPressed && !psHomePressed)
+        {
+            _createPressedLastReport = false;
+            _psHomePressedLastReport = false;
+            return;
         }
 
-        return result;
-    }
-
-    private byte WriteFileHidDOutputReportDetour(int hidDevice, nuint outputReport, ushort reportLength)
-    {
-        _hidDevice = hidDevice;
-        return _writeFileHidDOutputReportHook.Original(hidDevice, outputReport, reportLength);
-    }
-
-    private unsafe nuint ParseDualSenseRawInputReportDetour(nuint unk1, byte* rawReport, nuint unk3, byte unk4, nuint parseStructure)
-    {
-        var report   = (InputReport*)rawReport;
-        var buttons1 = report->Buttons1;
-        var buttons2 = report->Buttons2;
-        _framework.RunOnFrameworkThread(() => PsExtraButtons(buttons1, buttons2));
-        _l2TriggerState = ((report->Buttons1 & (byte)Buttons1.L2) > 0, report->L2) switch
-        {
-            (true, > 192)          => TriggerState.Full
-          , (true, < 192 and > 42) => TriggerState.Light
-          , _                      => TriggerState.None
-        };
-        _r2TriggerState = ((report->Buttons1 & (byte)Buttons1.R2) > 0, report->R2) switch
-        {
-            (true, > 192)          => TriggerState.Full
-          , (true, < 192 and > 42) => TriggerState.Light
-          , _                      => TriggerState.None
-        };
-
-        //SAFETY: The detour is only called if the hook is set.
-        var result = _parseRawInputReportHook!.Original(unk1, rawReport, unk3, unk4, parseStructure);
-        return result;
-    }
-
-    private unsafe nuint ParseDualShock4RawInputReportDetour(nuint unk1, byte* rawReport, nuint reportLength, byte unk4, nuint parseStructure)
-    {
-        var report   = (Interop.DualShock4.InputReport*)rawReport;
-        var buttons1 = report->Buttons1;
-        var buttons2 = report->Buttons2;
-        // TODO: Does changing the button locals to class fields and queuing PSExtraButtons directly remove the lambda
-        // class instance and reduces memory usage? Increases performance? Or decreases, because of worse cache?
-        _framework.RunOnFrameworkThread(() => PsExtraButtons(buttons1, buttons2));
-
-        //SAFETY: The detour is only called if the hook is set.
-        var result = _parseRawInputReportHook!.Original(unk1, rawReport, reportLength, unk4, parseStructure);
-        return result;
-    }
-
-    private unsafe void PsExtraButtons(byte buttons1, byte buttons2)
-    {
-        var createPressed = (buttons1 & (byte)Buttons1.Create) > 0;
+        var macroModule = RaptureMacroModule.Instance();
+        var shellModule = RaptureShellModule.Instance();
+        if (macroModule == null || shellModule == null) return;
         if (createPressed && !_createPressedLastReport)
         {
-            var macro    = RaptureMacroModule.Instance()->GetMacro(0, 96);
-            var instance = RaptureShellModule.Instance();
-            if (macro != null && !instance->MacroLocked)
+            var macro = macroModule->GetMacro(0, 96);
+            if (macro != null && !shellModule->MacroLocked)
             {
-                instance->ExecuteMacro(macro);
+                shellModule->ExecuteMacro(macro);
             }
         }
 
         _createPressedLastReport = createPressed;
-        var psHomePressed = (buttons2 & (byte)Buttons2.PsHome) > 0;
         if (psHomePressed && !_psHomePressedLastReport)
         {
-            var raptureShellModule = RaptureShellModule.Instance();
             if (_config.PsButtonDrawWeapon)
             {
-                var isWeaponDrawn = &UIState.Instance()->WeaponState.IsUnsheathed;
-                if (!raptureShellModule->MacroLocked && AgentMap.Instance()->IsPlayerMoving == 0)
+                var uiState = UIState.Instance();
+                var map = AgentMap.Instance();
+                if (uiState == null) return;
+                var isWeaponDrawn = uiState->WeaponState.IsUnsheathed;
+                if (!shellModule->MacroLocked && map != null && !map->IsPlayerMoving)
                 {
-                    var drawWeaponMacro = stackalloc RaptureMacroModule.Macro[1];
-                    drawWeaponMacro->Name.BufUsed             = 1;
-                    drawWeaponMacro->Name.IsEmpty             = true;
-                    drawWeaponMacro->Name.StringLength        = 0;
-                    drawWeaponMacro->Name.StringPtr           = drawWeaponMacro->Name.StringPtr;
-                    drawWeaponMacro->Name.StringPtr[0]        = 0;
-                    drawWeaponMacro->Name.BufSize             = 0x40;
-                    drawWeaponMacro->Name.IsUsingInlineBuffer = true;
-
-                    foreach (var line in drawWeaponMacro->Lines.PointerEnumerator())
+                    RaptureMacroModule.Macro drawWeaponMacro = default;
+                    drawWeaponMacro.Name.Ctor();
+                    foreach (ref var line in drawWeaponMacro.Lines) line.Ctor();
+                    try
                     {
-                        line->BufUsed             = 1;
-                        line->IsEmpty             = true;
-                        line->StringLength        = 0;
-                        line->StringPtr           = line->InlineBuffer.GetPointer(0);
-                        line->StringPtr[0]        = 0;
-                        line->BufSize             = 0x40;
-                        line->IsUsingInlineBuffer = true;
+                        fixed (byte* cStr = isWeaponDrawn ? SheatheBytes : DrawBytes)
+                        {
+                            drawWeaponMacro.Lines[0].SetString(cStr);
+                            shellModule->ExecuteMacro(&drawWeaponMacro);
+                        }
                     }
-
-                    fixed (byte* cStr = *isWeaponDrawn ? SheatheBytes : DrawBytes)
+                    finally
                     {
-                        drawWeaponMacro->Lines[0].SetString(cStr);
-                        raptureShellModule->ExecuteMacro(drawWeaponMacro);
+                        foreach (ref var line in drawWeaponMacro.Lines) line.Dtor();
+                        drawWeaponMacro.Name.Dtor();
                     }
 
                 } else
                 {
-                    _drawWeapon((nuint)isWeaponDrawn, !(*isWeaponDrawn));
+                    uiState->WeaponState.SetUnsheathed2(!isWeaponDrawn);
                 }
             } else
             {
-                var macro = RaptureMacroModule.Instance()->GetMacro(0, 97);
-                if (macro != null && !raptureShellModule->MacroLocked)
+                var macro = macroModule->GetMacro(0, 97);
+                if (macro != null && !shellModule->MacroLocked)
                 {
-                    raptureShellModule->ExecuteMacro(macro);
+                    shellModule->ExecuteMacro(macro);
                 }
             }
         }
 
         _psHomePressedLastReport = psHomePressed;
     }
-
-#if DEBUG
-    private unsafe byte DrawWeaponDetour(nuint unsheathed, bool isDrawn)
-    {
-        var result = _drawWeaponHook.Original(unsheathed, isDrawn);
-        PluginLog.Log($"drawWeapon({unsheathed:x8}, {isDrawn}) -> {result}");
-        PluginLog.Log($"{nameof(Unsheated)}:{Unsheated:x8}");
-        PluginLog.Log($"{nameof(UnsheatedOffSet3)}:{UnsheatedOffSet3:x8}");
-        PluginLog.Log($"{nameof(UnsheatedOffSet4)}:{UnsheatedOffSet4:x8}");
-        PluginLog.Log($"{nameof(UnsheatedText)}:{UnsheatedText:x8}");
-        PluginLog.Log($"{nameof(UnsheatedOffSet3Text)}:{UnsheatedOffSet3Text:x8}");
-        PluginLog.Log($"{nameof(UnsheatedOffSet4)}:{UnsheatedOffSet4:x8}");
-        var state = &UIState.Instance()->WeaponState.IsUnsheathed;
-        PluginLog.Log($"WeaponState.Unsheathed:{(nuint)state:x8}");
-        return result;
-    }
-#endif
 
     #endregion
 
@@ -908,7 +794,7 @@ public partial class GentleTouch : IDalamudPlugin
 
     private void OnOpenConfigUi()
     {
-        _shouldDrawConfigUi = !_shouldDrawConfigUi;
+        _shouldDrawConfigUi = true;
     }
 
     #endregion
@@ -929,20 +815,19 @@ public partial class GentleTouch : IDalamudPlugin
             // TODO (Chiv) Still not quite sure about correct dispose
             // NOTE (Chiv) Explicit, non GC? call - remove managed thingies too.
             OnLogout();
+            _pluginInterface.UiBuilder.OpenMainUi -= OnOpenConfigUi;
+            _pluginInterface.UiBuilder.OpenConfigUi -= OnOpenConfigUi;
             _clientState.Login  -= OnLogin;
-            _clientState.Logout -= OnLogout;
+            _clientState.Logout -= OnClientLogout;
+            _framework.Update -= CheckForGamepads;
             _commands.RemoveHandler(Command);
         }
 
         // NOTE (Chiv) Implicit, GC? call and explicit, non GC? call - remove unmanaged thingies.
         // Throws NPE if constructor/injection fails, so we safe-call here anyway.
-        _controllerPoll?.Dispose();
-        _writeFileHidDOutputReportHook?.Dispose();
-        _deviceChangeHook?.Dispose();
-        _parseRawInputReportHook?.Dispose();
-#if DEBUG
-        _drawWeaponHook.Dispose();
-#endif
+        _updatePadDeviceHook?.Dispose();
+        _dualSenseReportHook?.Dispose();
+        _dualShock4ReportHook?.Dispose();
         _isDisposed = true;
     }
 

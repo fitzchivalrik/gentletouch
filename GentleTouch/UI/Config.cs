@@ -4,9 +4,9 @@ using Dalamud.Interface;
 using Dalamud.Interface.Utility;
 using Dalamud.Plugin;
 using GentleTouch.Triggers;
-using ImGuiNET;
-using Lumina.Excel.GeneratedSheets;
-using FFXIVAction = Lumina.Excel.GeneratedSheets.Action;
+using Dalamud.Bindings.ImGui;
+using Lumina.Excel.Sheets;
+using FFXIVAction = Lumina.Excel.Sheets.Action;
 
 namespace GentleTouch.UI;
 

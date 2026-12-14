@@ -1,86 +1,19 @@
-<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Dalamud.NET.Sdk/15.0.0">
 
     <PropertyGroup>
-        <TargetFramework>net8.0-windows</TargetFramework>
-        <LangVersion>preview</LangVersion>
         <VersionPrefix>1.12.0</VersionPrefix>
         <Authors>Chivalrik</Authors>
         <Company>Chivalrik</Company>
-        <Nullable>enable</Nullable>
         <IsPackable>false</IsPackable>
-        <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
-        <PreserveCompilationContext>false</PreserveCompilationContext>
-        <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-        <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
-        <PlatformTarget>x64</PlatformTarget>
+        <DalamudApiLevel>15</DalamudApiLevel>
     </PropertyGroup>
 
     <PropertyGroup Condition=" '$(Configuration)' == 'Debug' ">
-        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <VersionSuffix>dirty</VersionSuffix>
-
-    </PropertyGroup>
-
-    <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
-        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-        <DebugSymbols>false</DebugSymbols>
-        <Deterministic>true</Deterministic>
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="DalamudPackager" Version="2.1.13" />
         <PackageReference Include="Hid.Net" Version="4.3.0-beta" />
-    </ItemGroup>
-
-    <!-- Dirty -->
-    <Target Name="RemoveFilesAfterBuild" AfterTargets="AfterBuild">
-        <ItemGroup>
-            <FilesToDelete Include="$(TargetDir)\SharpDX.dll" />
-        </ItemGroup>
-        <Delete Files="@(FilesToDelete)" />
-    </Target>
-
-    <PropertyGroup>
-        <DalamudLibPath>$(appdata)\XIVLauncher\addon\Hooks\dev\</DalamudLibPath>
-        <!--        <DalamudLibPath Condition="Exists('..\..\..\Dalamud\bin\Debug')">..\..\..\Dalamud\bin\Debug\</DalamudLibPath>-->
-        <!--        <DalamudLibPath Condition="Exists('..\..\Dalamud\bin\Debug')">..\..\Dalamud\bin\Debug\</DalamudLibPath>-->
-        <!--        <DalamudLibPath Condition="Exists('..\Dalamud\bin\Debug')">..\Dalamud\bin\Debug\</DalamudLibPath>-->
-        <!--        <DalamudLibPath Condition="Exists('$(DalamudHooks)')">$(DalamudHooks)</DalamudLibPath>-->
-    </PropertyGroup>
-
-    <ItemGroup>
-        <Reference Include="FFXIVClientStructs">
-            <HintPath>$(DalamudLibPath)FFXIVClientStructs.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="Newtonsoft.Json">
-            <HintPath>$(DalamudLibPath)Newtonsoft.Json.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="Dalamud">
-            <HintPath>$(DalamudLibPath)Dalamud.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="ImGui.NET">
-            <HintPath>$(DalamudLibPath)ImGui.NET.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="ImGuiScene">
-            <HintPath>$(DalamudLibPath)ImGuiScene.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="Lumina">
-            <HintPath>$(DalamudLibPath)Lumina.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="Lumina.Excel">
-            <HintPath>$(DalamudLibPath)Lumina.Excel.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
-        <Reference Include="SharpDX">
-            <HintPath>$(DalamudLibPath)SharpDX.dll</HintPath>
-            <Private>false</Private>
-        </Reference>
     </ItemGroup>
 
 </Project>

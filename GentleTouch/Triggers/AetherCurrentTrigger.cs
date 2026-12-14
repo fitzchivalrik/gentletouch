@@ -1,10 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Numerics;
-using System.Runtime.CompilerServices;
-using System.Text;
 using Dalamud.Plugin.Services;
-using FFXIVClientStructs.FFXIV.Client.Game.Object;
 using ObjectKind = Dalamud.Game.ClientState.Objects.Enums.ObjectKind;
 
 namespace GentleTouch.Triggers;
@@ -52,72 +49,33 @@ internal class AetherCurrentTrigger : VibrationTrigger
         return _enumerator;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static unsafe byte ReadByte(nint ptr, int ofs)
+    private float DistanceToClosestAetherCurrent(Vector3 localPlayerPosition)
     {
-        return *(byte*)(ptr + ofs);
-    }
-
-
-    private unsafe float DistanceToClosestAetherCurrent()
-    {
-        // Method does not get called if local player is null.
-        var localPlayer = (GameObject*)_objects.GetObjectAddress(0);
-        var localPlayerPosition =
-            new Vector3(localPlayer->Position.X, localPlayer->Position.Y, localPlayer->Position.Z);
         var distanceSquared = float.MaxValue;
-        for (var i = 1; i < _objects.Length; i++)
+        foreach (var obj in _objects)
         {
-            var address = _objects.GetObjectAddress(i);
-            if (address == nint.Zero)
+            if (obj.ObjectKind != ObjectKind.EventObj || !obj.IsTargetable ||
+                !_aetherCurrentNameWhitelist.Contains(obj.Name.TextValue))
             {
                 continue;
             }
-
-            var obj     = (GameObject*)address;
-            var objKind = (ObjectKind)obj->ObjectKind;
-            if (objKind == ObjectKind.EventObj && obj->GetIsTargetable())
-            {
-                var objName = GetName(obj);
-                if (!_aetherCurrentNameWhitelist.Contains(objName)) continue;
-                var objectPosition =
-                    new Vector3(obj->Position.X, obj->Position.Y, obj->Position.Z);
-                var d = Vector3.DistanceSquared(localPlayerPosition, objectPosition);
-                if (d < distanceSquared)
-                {
-                    distanceSquared = d;
-                }
-            }
+            distanceSquared = MathF.Min(distanceSquared, Vector3.DistanceSquared(localPlayerPosition, obj.Position));
         }
 
         return distanceSquared;
-    }
-
-    private static unsafe string GetName(GameObject* gameObject)
-    {
-        return gameObject->NameString;
-        var length      = 0;
-        var currentByte = gameObject->GetName();
-        while (*currentByte != 0)
-        {
-            currentByte++;
-            length++;
-        }
-
-        return Encoding.UTF8.GetString(gameObject->GetName(), length);
     }
 
     private IEnumerator<VibrationPattern.Step?> CreateEnumerator()
     {
         while (true)
         {
-            if (_objects.GetObjectAddress(0) == nint.Zero)
+            if (_objects.LocalPlayer is not { } localPlayer)
             {
                 yield return null;
                 continue;
             }
 
-            var distanceSquared = DistanceToClosestAetherCurrent();
+            var distanceSquared = DistanceToClosestAetherCurrent(localPlayer.Position);
 
             if (distanceSquared > _getMaxAetherCurrentSenseDistanceSquared())
             {

@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 using Dalamud.Game.ClientState.Objects.Enums;
 using Dalamud.Game.ClientState.Objects.SubKinds;
 using Dalamud.Game.ClientState.Objects.Types;
-using Lumina.Excel.GeneratedSheets;
+using Lumina.Excel.Sheets;
 
 /* NOTE (Chiv) From
  * https://github.com/Caraxi/RemindMe/blob/8f8a353f4696d4b64e218964a3ad47841a24a706/Extensions.cs

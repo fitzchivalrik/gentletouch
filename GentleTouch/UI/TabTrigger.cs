@@ -5,8 +5,8 @@ using Dalamud.Interface;
 using Dalamud.Plugin;
 using GentleTouch.Interop;
 using GentleTouch.Triggers;
-using ImGuiNET;
-using Lumina.Excel.GeneratedSheets;
+using Dalamud.Bindings.ImGui;
+using Lumina.Excel.Sheets;
 
 namespace GentleTouch.UI;
 
@@ -46,7 +46,7 @@ internal partial class Config
             config.CooldownTriggers.Add(
                 new CooldownTrigger(
                     s_currentJobTabId,
-                    firstAction.Name,
+                    firstAction.Name.ExtractText(),
                     firstAction.RowId,
                     firstAction.CooldownGroup,
                     lastTrigger?.Priority + 1 ?? 0,
@@ -59,7 +59,7 @@ internal partial class Config
         var   toRemoveTrigger = new List<CooldownTrigger>();
 
         const ImGuiTabBarFlags tabBarFlags = ImGuiTabBarFlags.Reorderable
-                                             | ImGuiTabBarFlags.TabListPopupButton
+                                             | ImGuiTabBarFlags.ListPopupButton
                                              | ImGuiTabBarFlags.FittingPolicyScroll;
         if (ImGui.BeginTabBar("JobsTabs", tabBarFlags))
         {
@@ -110,7 +110,7 @@ internal partial class Config
       , ICollection<CooldownTrigger> toRemoveTrigger
     )
     {
-        if (!ImGui.BeginTabItem(job.NameEnglish)) return false;
+        if (!ImGui.BeginTabItem(job.NameEnglish.ExtractText())) return false;
         var changed = false;
         ImGui.Indent();
         ImGui.Indent(28 * scale);
@@ -174,8 +174,7 @@ internal partial class Config
             unsafe
             {
                 var prio = trigger.Priority;
-                var ptr  = new nint(&prio);
-                ImGui.SetDragDropPayload(payloadIdentifier, ptr, sizeof(int));
+                ImGui.SetDragDropPayload(payloadIdentifier, new System.ReadOnlySpan<byte>(&prio, sizeof(int)));
             }
 
             ImGui.SameLine();
@@ -195,7 +194,7 @@ internal partial class Config
             ImGuiDragDropFlags.AcceptNoDrawDefaultRect);
         unsafe
         {
-            if (imGuiPayloadPtr.NativePtr is not null)
+            if (!imGuiPayloadPtr.IsNull && imGuiPayloadPtr.Delivery && imGuiPayloadPtr.DataSize == sizeof(int))
             {
                 var prio = *(int*)imGuiPayloadPtr.Data;
                 toSwap[0] = prio;
@@ -257,14 +256,14 @@ internal partial class Config
             var isSelected = a.RowId == trigger.ActionId;
             if (ImGui.Selectable(
 #if DEBUG
-                    a.CooldownGroup == CooldownTrigger.GCDCooldownGroup ? $"{a.Name} (GCD)" : a.Name,
+                    a.CooldownGroup == CooldownTrigger.GCDCooldownGroup ? $"{a.Name} (GCD)" : a.Name.ExtractText(),
 #else
-                    a.CooldownGroup == CooldownTrigger.GCDCooldownGroup ? "GCD" : a.Name,
+                    a.CooldownGroup == CooldownTrigger.GCDCooldownGroup ? "GCD" : a.Name.ExtractText(),
 #endif
                     isSelected))
             {
                 trigger.ActionId            = a.RowId;
-                trigger.ActionName          = a.Name;
+                trigger.ActionName          = a.Name.ExtractText();
                 trigger.ActionCooldownGroup = a.CooldownGroup;
                 changed                     = true;
             }
